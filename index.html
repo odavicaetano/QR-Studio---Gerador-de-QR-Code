@@ -46,6 +46,13 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
 
 /* Selo "Ao vivo": pulsação discreta e contínua, inclusive fora da atualização */
 .live{display:inline-flex;align-items:center;gap:7px;padding:3px 10px 3px 9px;border-radius:999px;background:rgba(36,43,40,.7);font-size:11px;font-weight:500;color:#9CA3AF;transition:color .25s,background .25s}
+.preview-history{display:flex;align-items:center;gap:5px;flex:none}
+.preview-history .live{height:24px;white-space:nowrap}
+.history-btn{width:24px;height:24px;display:inline-grid;place-items:center;border-radius:50%;flex:none;background:rgba(36,43,40,.7);color:#9CA3AF;border:1px solid #2F3834;transition:color .2s,background .2s,border-color .2s,transform .15s}
+.history-btn svg{width:13px;height:13px}
+.history-btn:not(:disabled):hover{color:#34D399;background:#2C3531;border-color:rgba(16,185,129,.45)}
+.history-btn:not(:disabled):active{transform:scale(.92)}
+.history-btn:disabled{opacity:.38;cursor:not-allowed}
 .live-dot{position:relative;display:block;width:7px;height:7px;border-radius:50%;background:#10B981;flex:none;transition:background .25s}
 /* Centraliza o anel de pulso exatamente no centro da bolinha, em ambos os estados. */
 .live-dot::after{content:"";position:absolute;top:50%;left:50%;width:100%;height:100%;border-radius:50%;background:inherit;transform:translate(-50%,-50%);transform-origin:center;pointer-events:none;animation:pulse 1.8s ease-out infinite}
@@ -459,9 +466,13 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
     <!-- 2 · Prévia (no celular vem logo após o conteúdo; no desktop fica fixa à direita) -->
     <aside class="anim-preview lg:col-span-5 lg:col-start-8 lg:row-start-1 lg:row-span-2 lg:sticky lg:top-24" aria-label="Pré-visualização e exportação">
       <section class="card p-4 sm:p-6 flex flex-col items-center">
-        <div class="w-full flex items-center justify-between mb-4 gap-2">
-          <span id="live-badge" class="live" role="status" aria-live="off"><i class="live-dot"></i><span id="live-text">Ao vivo</span></span>
-          <div class="flex items-center gap-1.5">
+        <div class="w-full flex flex-wrap items-center justify-between mb-4 gap-2">
+          <div class="preview-history">
+            <span id="live-badge" class="live" role="status" aria-live="off"><i class="live-dot"></i><span id="live-text">Ao vivo</span></span>
+            <button id="btn-undo" class="history-btn" type="button" aria-label="Desfazer" title="Desfazer" disabled><i data-icon="undo"></i></button>
+            <button id="btn-redo" class="history-btn" type="button" aria-label="Refazer" title="Refazer" disabled><i data-icon="redo"></i></button>
+          </div>
+          <div class="flex items-center gap-1.5 ml-auto">
             <button id="preview-badge" type="button" class="hidden min-[360px]:inline whitespace-nowrap text-[11px] font-mono px-2 py-0.5 rounded-full bg-surfaceBase text-gray-400" title="Alterar tamanho" aria-label="Escolher tamanho da exportação">1024 × 1024 px</button>
             <button id="btn-expand" type="button" class="icon-btn" aria-label="Ampliar pré-visualização" title="Ampliar"><i data-icon="maximize" class="w-4 h-4"></i></button>
           </div>
@@ -538,6 +549,8 @@ const $ = id => document.getElementById(id);
 const ICONS = {
   qr:'<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>',
   eye:'<path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0"/><circle cx="12" cy="12" r="3"/>',
+  undo:'<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  redo:'<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>',
   maximize:'<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/>',
   x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
@@ -626,6 +639,98 @@ $('downloads').innerHTML = DOWNLOADS_HTML;
 $('lb-downloads').innerHTML = DOWNLOADS_HTML;
 
 const CONTENT_IDS = ['input-url','input-text','wifi-ssid','wifi-pass','wa-phone','wa-msg','vc-name','vc-phone','vc-email','vc-org'];
+
+/* ---------- Histórico de edição (somente durante a sessão) ---------- */
+const HISTORY_LIMIT = 50;
+const undoStack = [], redoStack = [];
+let historyCurrent = null, historyGroup = null, historyTime = 0, restoringHistory = false;
+function captureEdit() {
+  return {
+    state: {...state},
+    content: Object.fromEntries(CONTENT_IDS.map(id => [id, $(id).value])),
+    wifiEnc: $('wifi-enc').value,
+    wifiHidden: $('wifi-hidden').checked,
+    logoName: state.logoDataUrl ? $('logo-filename').textContent : ''
+  };
+}
+function sameEdit(a, b) {
+  return Object.keys(a.state).every(k => a.state[k] === b.state[k]) &&
+    CONTENT_IDS.every(id => a.content[id] === b.content[id]) &&
+    a.wifiEnc === b.wifiEnc && a.wifiHidden === b.wifiHidden && a.logoName === b.logoName;
+}
+function syncHistoryButtons() {
+  $('btn-undo').disabled = !undoStack.length;
+  $('btn-redo').disabled = !redoStack.length;
+}
+function recordEdit(group = null) {
+  if (restoringHistory) return;
+  const next = captureEdit();
+  if (!historyCurrent) {
+    historyCurrent = next;
+    syncHistoryButtons();
+    return;
+  }
+  if (sameEdit(historyCurrent, next)) return;
+  const now = Date.now();
+  if (!group || historyGroup !== group || now - historyTime > 700 || redoStack.length) {
+    undoStack.push(historyCurrent);
+    if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+  }
+  redoStack.length = 0;
+  historyCurrent = next;
+  historyGroup = group;
+  historyTime = now;
+  syncHistoryButtons();
+}
+function restoreEdit(snapshot) {
+  restoringHistory = true;
+  try {
+    closeColorPicker();
+    Object.assign(state, snapshot.state);
+    CONTENT_IDS.forEach(id => $(id).value = snapshot.content[id]);
+    $('wifi-enc').value = snapshot.wifiEnc;
+    $('wifi-hidden').checked = snapshot.wifiHidden;
+    setTab(state.activeTab);
+    $('style-dots').value = state.dotsType;
+    $('style-corners').value = state.cornersType;
+    $('qr-ecc').value = state.ecc;
+    $('export-size').value = state.exportSize;
+    $('caption-text').value = state.caption;
+    $('brand-text').value = state.brand;
+    $('caption-count').textContent = `${[...state.caption].length}/90`;
+    $('brand-count').textContent = `${[...state.brand].length}/48`;
+    $('input-logo').value = '';
+    $('logo-filename').textContent = state.logoDataUrl ? snapshot.logoName : LOGO_LABEL;
+    $('btn-remove-logo').classList.toggle('hidden', !state.logoDataUrl);
+    $('logo-size-control').classList.toggle('hidden', !state.logoDataUrl);
+    $('logo-size').value = Math.round(state.logoSize * 100);
+    $('logo-size-val').textContent = `${Math.round(state.logoSize * 100)}%`;
+    syncLogoWarning();
+    syncColorUI();
+    syncCompositionUI();
+    markCustomPaletteLabel();
+    updateBadge();
+    updateQR();
+  } finally { restoringHistory = false; }
+}
+function moveHistory(from, to) {
+  if (!from.length) return;
+  const snapshot = from.pop();
+  to.push(historyCurrent);
+  historyCurrent = snapshot;
+  historyGroup = null;
+  restoreEdit(snapshot);
+  syncHistoryButtons();
+}
+$('btn-undo').addEventListener('click', () => moveHistory(undoStack, redoStack));
+$('btn-redo').addEventListener('click', () => moveHistory(redoStack, undoStack));
+// Cada gesto de ponteiro é uma etapa; digitação contínua é agrupada por campo.
+function endHistoryGroup() { historyGroup = null; }
+document.addEventListener('pointerdown', endHistoryGroup, true);
+document.addEventListener('pointerup', endHistoryGroup, true);
+document.addEventListener('pointercancel', endHistoryGroup, true);
+document.addEventListener('focusout', endHistoryGroup);
+
 
 /* ---------- Utilidades ---------- */
 let toastTimer;
@@ -1013,7 +1118,8 @@ async function renderPreview(version) {
     }
   }
 }
-function scheduleQRUpdate(delay = 90) {
+function scheduleQRUpdate(delay = 90, historySource = null) {
+  recordEdit(historySource);
   clearTimeout(previewTimer);
   const version = ++previewVersion;
   liveSyncing();
@@ -1083,7 +1189,7 @@ $('tabs').addEventListener('keydown', e => {
   const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
   next.focus(); next.click(); e.preventDefault();
 });
-CONTENT_IDS.forEach(id => $(id).addEventListener('input', () => scheduleQRUpdate(160)));
+CONTENT_IDS.forEach(id => $(id).addEventListener('input', () => scheduleQRUpdate(160, id)));
 $('wifi-enc').addEventListener('change', updateQR);
 $('wifi-hidden').addEventListener('change', updateQR);
 
@@ -1133,7 +1239,7 @@ function commitColor(hex, delay = 80) {
   if (!pickerTarget) return;
   releaseAuto(pickerTarget);
   state[colorKey(pickerTarget)] = hex.toUpperCase();
-  syncColorUI(); markCustomPaletteLabel(); scheduleQRUpdate(delay);
+  syncColorUI(); markCustomPaletteLabel(); scheduleQRUpdate(delay, delay ? `picker-${pickerTarget}` : null);
 }
 function closeColorPicker() {
   picker.classList.add('hidden');
@@ -1199,7 +1305,7 @@ COLOR_TARGETS.forEach(t => {
     if (!/^#[0-9a-fA-F]{6}$/.test(v)) return;
     releaseAuto(t);
     state[colorKey(t)] = v.toUpperCase();
-    syncColorUI(); markCustomPaletteLabel(); scheduleQRUpdate(80);
+    syncColorUI(); markCustomPaletteLabel(); scheduleQRUpdate(80, `hex-${t}`);
     if (pickerTarget === t) { pickerHSV = hexToHsv(v); redrawPicker(); }
   });
   input.addEventListener('blur', () => { input.value = currentColor(t).toUpperCase(); });
@@ -1254,7 +1360,7 @@ function syncCompositionUI() {
   const qrPad = state.margin * 2 * REF / MARGIN_REF;
   $('radius-warning').classList.toggle('hidden', state.radius * 2 * (1 - Math.SQRT1_2) <= qrPad + 0.5);
 }
-function setLayout(key, value, delay = 60) { state[key] = value; syncCompositionUI(); scheduleQRUpdate(delay); }
+function setLayout(key, value, delay = 60) { state[key] = value; syncCompositionUI(); scheduleQRUpdate(delay, delay ? key : null); }
 $('presets').addEventListener('click', e => {
   const btn = e.target.closest('[data-preset]');
   if (!btn) return;
@@ -1277,7 +1383,7 @@ document.querySelectorAll('[data-seg]').forEach(group => group.addEventListener(
   $(id).addEventListener('input', e => {
     state[key] = e.target.value;
     $(counter).textContent = `${[...e.target.value].length}/${max}`;
-    scheduleQRUpdate(160);
+    scheduleQRUpdate(160, id);
   }));
 
 /* ---------- Logotipo ---------- */
@@ -1307,11 +1413,11 @@ $('btn-remove-logo').addEventListener('click', () => {
 $('logo-size').addEventListener('input', e => {
   const pct = Number(e.target.value);
   state.logoSize = pct / 100; $('logo-size-val').textContent = `${pct}%`;
-  syncLogoWarning(); scheduleQRUpdate(105);
+  syncLogoWarning(); scheduleQRUpdate(105, 'logo-size');
 });
 
 /* ---------- Exportação ---------- */
-$('export-size').addEventListener('change', e => { state.exportSize = parseInt(e.target.value, 10); updateBadge(); });
+$('export-size').addEventListener('change', e => { state.exportSize = parseInt(e.target.value, 10); recordEdit(); updateBadge(); });
 /* O tamanho exibido na prévia também abre o seletor original, sem novo menu. */
 $('preview-badge').addEventListener('click', () => {
   const sizeSelect = $('export-size');
